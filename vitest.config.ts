@@ -1,4 +1,10 @@
+import { realpathSync } from 'fs';
+import { tmpdir } from 'os';
 import { defineConfig } from 'vitest/config';
+
+// At this upstream version validatePath compares paths before resolving symlinks, and macOS's
+// temp directory sits behind the /var -> /private/var symlink, so tests use the resolved path.
+process.env.TMPDIR = realpathSync(tmpdir());
 
 export default defineConfig({
   test: {

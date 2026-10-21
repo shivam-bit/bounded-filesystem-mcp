@@ -1,19 +1,26 @@
 {
-  "name": "@modelcontextprotocol/server-filesystem",
-  "version": "2026.1.14",
-  "description": "MCP server for filesystem access",
+  "name": "bounded-filesystem-mcp",
+  "version": "0.1.0",
+  "description": "MCP filesystem server with bounded tool results and paged reads, forked from @modelcontextprotocol/server-filesystem",
   "license": "MIT",
-  "mcpName": "io.github.modelcontextprotocol/server-filesystem",
-  "author": "Anthropic, PBC (https://anthropic.com)",
-  "homepage": "https://modelcontextprotocol.io",
-  "bugs": "https://github.com/modelcontextprotocol/servers/issues",
+  "author": "Shivam Singh",
+  "homepage": "https://github.com/shivam-bit/bounded-filesystem-mcp#readme",
+  "bugs": "https://github.com/shivam-bit/bounded-filesystem-mcp/issues",
   "repository": {
     "type": "git",
-    "url": "https://github.com/modelcontextprotocol/servers.git"
+    "url": "git+https://github.com/shivam-bit/bounded-filesystem-mcp.git"
   },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "filesystem"
+  ],
   "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
   "bin": {
-    "mcp-server-filesystem": "dist/index.js"
+    "bounded-filesystem-mcp": "dist/index.js"
   },
   "files": [
     "dist"
@@ -22,13 +29,15 @@
     "build": "tsc && shx chmod +x dist/*.js",
     "prepare": "npm run build",
     "watch": "tsc --watch",
-    "test": "vitest run --coverage"
+    "test": "vitest run --coverage",
+    "live-check": "node scripts/live-check.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.25.2",
     "diff": "^5.1.0",
     "glob": "^10.5.0",
     "minimatch": "^10.0.1",
+    "zod": "^4.6.7",
     "zod-to-json-schema": "^3.23.5"
   },
   "devDependencies": {
