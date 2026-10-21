@@ -7,14 +7,19 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { spawn } from 'child_process';
 
 /**
- * Integration tests to verify that tool handlers return structuredContent
- * that matches the declared outputSchema.
- *
- * These tests address issues #3110, #3106, #3093 where tools were returning
- * structuredContent: { content: [contentBlock] } (array) instead of
- * structuredContent: { content: string } as declared in outputSchema.
+ * Upstream checked here that structuredContent.content is a string (issues #3110, #3106, #3093).
+ * bounded-filesystem-mcp drops outputSchema and structuredContent, so these tests check that
+ * structuredContent is absent and run the same content checks on the text block instead.
  */
-describe('structuredContent schema compliance', () => {
+function textOf(result: Awaited<ReturnType<Client['callTool']>>): string {
+  expect(result.structuredContent).toBeUndefined();
+  const content = result.content as Array<{ type: string; text: string }>;
+  expect(content).toHaveLength(1);
+  expect(content[0].type).toBe('text');
+  return content[0].text;
+}
+
+describe('plain text results without structuredContent', () => {
   let client: Client;
   let transport: StdioClientTransport;
   let testDir: string;
@@ -51,52 +56,34 @@ describe('structuredContent schema compliance', () => {
   });
 
   describe('directory_tree', () => {
-    it('should return structuredContent.content as a string, not an array', async () => {
+    it('should return plain text without structuredContent', async () => {
       const result = await client.callTool({
         name: 'directory_tree',
         arguments: { path: testDir }
       });
-
-      // The result should have structuredContent
-      expect(result.structuredContent).toBeDefined();
-
-      // structuredContent.content should be a string (matching outputSchema: { content: z.string() })
-      const structuredContent = result.structuredContent as { content: unknown };
-      expect(typeof structuredContent.content).toBe('string');
-
-      // It should NOT be an array
-      expect(Array.isArray(structuredContent.content)).toBe(false);
+      const text = textOf(result);
 
       // The content should be valid JSON representing the tree
-      const treeData = JSON.parse(structuredContent.content as string);
+      const treeData = JSON.parse(text);
       expect(Array.isArray(treeData)).toBe(true);
     });
   });
 
   describe('list_directory_with_sizes', () => {
-    it('should return structuredContent.content as a string, not an array', async () => {
+    it('should return plain text without structuredContent', async () => {
       const result = await client.callTool({
         name: 'list_directory_with_sizes',
         arguments: { path: testDir }
       });
-
-      // The result should have structuredContent
-      expect(result.structuredContent).toBeDefined();
-
-      // structuredContent.content should be a string (matching outputSchema: { content: z.string() })
-      const structuredContent = result.structuredContent as { content: unknown };
-      expect(typeof structuredContent.content).toBe('string');
-
-      // It should NOT be an array
-      expect(Array.isArray(structuredContent.content)).toBe(false);
+      const text = textOf(result);
 
       // The content should contain directory listing info
-      expect(structuredContent.content).toContain('[FILE]');
+      expect(text).toContain('[FILE]');
     });
   });
 
   describe('move_file', () => {
-    it('should return structuredContent.content as a string, not an array', async () => {
+    it('should return plain text without structuredContent', async () => {
       const sourcePath = path.join(testDir, 'test.txt');
       const destPath = path.join(testDir, 'moved.txt');
 
@@ -107,39 +94,26 @@ describe('structuredContent schema compliance', () => {
           destination: destPath
         }
       });
-
-      // The result should have structuredContent
-      expect(result.structuredContent).toBeDefined();
-
-      // structuredContent.content should be a string (matching outputSchema: { content: z.string() })
-      const structuredContent = result.structuredContent as { content: unknown };
-      expect(typeof structuredContent.content).toBe('string');
-
-      // It should NOT be an array
-      expect(Array.isArray(structuredContent.content)).toBe(false);
+      const text = textOf(result);
 
       // The content should contain success message
-      expect(structuredContent.content).toContain('Successfully moved');
+      expect(text).toContain('Successfully moved');
     });
   });
 
   describe('list_directory (control - already working)', () => {
-    it('should return structuredContent.content as a string', async () => {
+    it('should return plain text without structuredContent', async () => {
       const result = await client.callTool({
         name: 'list_directory',
         arguments: { path: testDir }
       });
 
-      expect(result.structuredContent).toBeDefined();
-
-      const structuredContent = result.structuredContent as { content: unknown };
-      expect(typeof structuredContent.content).toBe('string');
-      expect(Array.isArray(structuredContent.content)).toBe(false);
+      const text = textOf(result);
     });
   });
 
   describe('search_files (control - already working)', () => {
-    it('should return structuredContent.content as a string', async () => {
+    it('should return plain text without structuredContent', async () => {
       const result = await client.callTool({
         name: 'search_files',
         arguments: {
@@ -148,11 +122,7 @@ describe('structuredContent schema compliance', () => {
         }
       });
 
-      expect(result.structuredContent).toBeDefined();
-
-      const structuredContent = result.structuredContent as { content: unknown };
-      expect(typeof structuredContent.content).toBe('string');
-      expect(Array.isArray(structuredContent.content)).toBe(false);
+      const text = textOf(result);
     });
   });
 });

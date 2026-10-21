@@ -19,7 +19,6 @@ import {
   formatSize,
   validatePath,
   getFileStats,
-  readFileContent,
   writeFileContent,
   searchFilesWithValidation,
   applyFileEdits,
@@ -27,11 +26,26 @@ import {
   headFile,
   setAllowedDirectories,
 } from './lib.js';
+import {
+  capText,
+  parseServerArgs,
+  readMultipleFiles,
+  readTextWindow,
+  windowResult,
+  type ServerArgs,
+} from './bounded.js';
 
 // Command line argument parsing
-const args = process.argv.slice(2);
+let serverArgs: ServerArgs;
+try {
+  serverArgs = parseServerArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+const { directories: args, limits } = serverArgs;
 if (args.length === 0) {
-  console.error("Usage: mcp-server-filesystem [allowed-directory] [additional-directories...]");
+  console.error("Usage: bounded-filesystem-mcp [--max-result-chars <n>] [--max-media-bytes <n>] [allowed-directory] [additional-directories...]");
   console.error("Note: Allowed directories can be provided via:");
   console.error("  1. Command-line arguments (shown above)");
   console.error("  2. MCP roots protocol (if client supports it)");
@@ -74,10 +88,17 @@ await Promise.all(allowedDirectories.map(async (dir) => {
 setAllowedDirectories(allowedDirectories);
 
 // Schema definitions
+const OffsetSchema = z.number().int().min(0).optional()
+  .describe('Character position to start reading from (default 0). Use the offset given in a truncation notice to continue');
+const LimitSchema = z.number().int().min(1).optional()
+  .describe('Maximum number of characters to return, clamped to the result cap');
+
 const ReadTextFileArgsSchema = z.object({
   path: z.string(),
   tail: z.number().optional().describe('If provided, returns only the last N lines of the file'),
-  head: z.number().optional().describe('If provided, returns only the first N lines of the file')
+  head: z.number().optional().describe('If provided, returns only the first N lines of the file'),
+  offset: OffsetSchema,
+  limit: LimitSchema,
 });
 
 const ReadMediaFileArgsSchema = z.object({
@@ -143,23 +164,30 @@ const GetFileInfoArgsSchema = z.object({
 // Server setup
 const server = new McpServer(
   {
-    name: "secure-filesystem-server",
-    version: "0.2.0",
+    name: "bounded-filesystem",
+    version: "0.1.0",
   }
 );
+
+const capNote = `Results longer than ${limits.maxResultChars.toLocaleString("en-US")} characters are cut short, ending with a notice that says how to get the rest.`;
 
 // Reads a file as a stream of buffers, concatenates them, and then encodes
 // the result to a Base64 string. This is a memory-efficient way to handle
 // binary data from a stream before the final encoding.
-async function readFileAsBase64Stream(filePath: string): Promise<string> {
+async function readFileAsBase64Stream(filePath: string, maxBytes: number): Promise<string> {
   return new Promise((resolve, reject) => {
-    const stream = createReadStream(filePath);
+    // Reads at most one byte past the limit, so a file that grew after the size check is still refused.
+    const stream = createReadStream(filePath, { end: maxBytes });
     const chunks: Buffer[] = [];
     stream.on('data', (chunk) => {
       chunks.push(chunk as Buffer);
     });
     stream.on('end', () => {
       const finalBuffer = Buffer.concat(chunks);
+      if (finalBuffer.length > maxBytes) {
+        reject(new Error(`File is larger than the ${maxBytes.toLocaleString("en-US")}-byte limit for read_media_file`));
+        return;
+      }
       resolve(finalBuffer.toString('base64'));
     });
     stream.on('error', (err) => reject(err));
@@ -175,19 +203,23 @@ const readTextFileHandler = async (args: z.infer<typeof ReadTextFileArgsSchema>)
   if (args.head && args.tail) {
     throw new Error("Cannot specify both head and tail parameters simultaneously");
   }
+  if ((args.head || args.tail) && (args.offset !== undefined || args.limit !== undefined)) {
+    throw new Error("Cannot combine head or tail with offset or limit: use head/tail to read lines, or offset/limit to read a window of characters");
+  }
 
+  const lineHint = "use a smaller head or tail, or page through the file with offset and limit instead";
   let content: string;
   if (args.tail) {
-    content = await tailFile(validPath, args.tail);
+    content = capText(await tailFile(validPath, args.tail), limits.maxResultChars, lineHint);
   } else if (args.head) {
-    content = await headFile(validPath, args.head);
+    content = capText(await headFile(validPath, args.head), limits.maxResultChars, lineHint);
   } else {
-    content = await readFileContent(validPath);
+    const limit = Math.min(args.limit ?? limits.maxResultChars, limits.maxResultChars);
+    content = windowResult(await readTextWindow(validPath, args.offset ?? 0, limit));
   }
 
   return {
-    content: [{ type: "text" as const, text: content }],
-    structuredContent: { content }
+    content: [{ type: "text" as const, text: content }]
   };
 };
 
@@ -195,9 +227,10 @@ server.registerTool(
   "read_file",
   {
     title: "Read File (Deprecated)",
-    description: "Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.",
+    description:
+      "Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead. " +
+      "Use the 'offset' and 'limit' parameters to read a window of characters. " + capNote,
     inputSchema: ReadTextFileArgsSchema.shape,
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   readTextFileHandler
@@ -213,14 +246,18 @@ server.registerTool(
       "if the file cannot be read. Use this tool when you need to examine " +
       "the contents of a single file. Use the 'head' parameter to read only " +
       "the first N lines of a file, or the 'tail' parameter to read only " +
-      "the last N lines of a file. Operates on the file as text regardless of extension. " +
+      "the last N lines of a file. Use the 'offset' and 'limit' parameters to read " +
+      "a window of characters, for example to continue after a truncated result; " +
+      "they cannot be combined with 'head' or 'tail'. " + capNote + " " +
+      "Operates on the file as text regardless of extension. " +
       "Only works within allowed directories.",
     inputSchema: {
       path: z.string(),
       tail: z.number().optional().describe("If provided, returns only the last N lines of the file"),
-      head: z.number().optional().describe("If provided, returns only the first N lines of the file")
+      head: z.number().optional().describe("If provided, returns only the first N lines of the file"),
+      offset: OffsetSchema,
+      limit: LimitSchema,
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   readTextFileHandler
@@ -232,16 +269,10 @@ server.registerTool(
     title: "Read Media File",
     description:
       "Read an image or audio file. Returns the base64 encoded data and MIME type. " +
+      `Files larger than ${limits.maxMediaBytes.toLocaleString("en-US")} bytes are refused with an error. ` +
       "Only works within allowed directories.",
     inputSchema: {
       path: z.string()
-    },
-    outputSchema: {
-      content: z.array(z.object({
-        type: z.enum(["image", "audio", "blob"]),
-        data: z.string(),
-        mimeType: z.string()
-      }))
     },
     annotations: { readOnlyHint: true }
   },
@@ -262,7 +293,18 @@ server.registerTool(
       ".flac": "audio/flac",
     };
     const mimeType = mimeTypes[extension] || "application/octet-stream";
-    const data = await readFileAsBase64Stream(validPath);
+    const { size } = await fs.stat(validPath);
+    if (size > limits.maxMediaBytes) {
+      return {
+        content: [{
+          type: "text",
+          text: `File too large for read_media_file: ${args.path} is ${size.toLocaleString("en-US")} bytes (${formatSize(size)}), ` +
+            `and the limit is ${limits.maxMediaBytes.toLocaleString("en-US")} bytes (${formatSize(limits.maxMediaBytes)}).`,
+        }],
+        isError: true,
+      };
+    }
+    const data = await readFileAsBase64Stream(validPath, limits.maxMediaBytes);
 
     const type = mimeType.startsWith("image/")
       ? "image"
@@ -273,7 +315,6 @@ server.registerTool(
     const contentItem = { type: type as 'image' | 'audio' | 'blob', data, mimeType };
     return {
       content: [contentItem],
-      structuredContent: { content: [contentItem] }
     } as unknown as CallToolResult;
   }
 );
@@ -287,32 +328,18 @@ server.registerTool(
       "efficient than reading files one by one when you need to analyze " +
       "or compare multiple files. Each file's content is returned with its " +
       "path as a reference. Failed reads for individual files won't stop " +
-      "the entire operation. Only works within allowed directories.",
+      "the entire operation. " + capNote + " Only works within allowed directories.",
     inputSchema: {
       paths: z.array(z.string())
         .min(1)
         .describe("Array of file paths to read. Each path must be a string pointing to a valid file within allowed directories.")
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof ReadMultipleFilesArgsSchema>) => {
-    const results = await Promise.all(
-      args.paths.map(async (filePath: string) => {
-        try {
-          const validPath = await validatePath(filePath);
-          const content = await readFileContent(validPath);
-          return `${filePath}:\n${content}\n`;
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          return `${filePath}: Error - ${errorMessage}`;
-        }
-      }),
-    );
-    const text = results.join("\n---\n");
+    const text = await readMultipleFiles(args.paths, limits.maxResultChars);
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -329,7 +356,6 @@ server.registerTool(
       path: z.string(),
       content: z.string()
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: true }
   },
   async (args: z.infer<typeof WriteFileArgsSchema>) => {
@@ -337,8 +363,7 @@ server.registerTool(
     await writeFileContent(validPath, args.content);
     const text = `Successfully wrote to ${args.path}`;
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -359,15 +384,17 @@ server.registerTool(
       })),
       dryRun: z.boolean().default(false).describe("Preview changes using git-style diff format")
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true }
   },
   async (args: z.infer<typeof EditFileArgsSchema>) => {
     const validPath = await validatePath(args.path);
-    const result = await applyFileEdits(validPath, args.edits, args.dryRun);
+    const diff = await applyFileEdits(validPath, args.edits, args.dryRun);
+    const result = args.dryRun
+      ? capText(diff, limits.maxResultChars, "preview fewer edits at a time")
+      : capText(diff, limits.maxResultChars, "read the file with read_text_file rather than applying the edits again",
+        "The edits were applied; only the diff is cut short. ");
     return {
-      content: [{ type: "text" as const, text: result }],
-      structuredContent: { content: result }
+      content: [{ type: "text" as const, text: result }]
     };
   }
 );
@@ -384,7 +411,6 @@ server.registerTool(
     inputSchema: {
       path: z.string()
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false }
   },
   async (args: z.infer<typeof CreateDirectoryArgsSchema>) => {
@@ -392,8 +418,7 @@ server.registerTool(
     await fs.mkdir(validPath, { recursive: true });
     const text = `Successfully created directory ${args.path}`;
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -410,7 +435,6 @@ server.registerTool(
     inputSchema: {
       path: z.string()
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof ListDirectoryArgsSchema>) => {
@@ -419,9 +443,9 @@ server.registerTool(
     const formatted = entries
       .map((entry) => `${entry.isDirectory() ? "[DIR]" : "[FILE]"} ${entry.name}`)
       .join("\n");
+    const text = capText(formatted, limits.maxResultChars, "list a subdirectory, or use search_files with a pattern");
     return {
-      content: [{ type: "text" as const, text: formatted }],
-      structuredContent: { content: formatted }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -439,7 +463,6 @@ server.registerTool(
       path: z.string(),
       sortBy: z.enum(["name", "size"]).optional().default("name").describe("Sort entries by name or size")
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof ListDirectoryWithSizesArgsSchema>) => {
@@ -496,11 +519,10 @@ server.registerTool(
       `Combined size: ${formatSize(totalSize)}`
     ];
 
-    const text = [...formattedEntries, ...summary].join("\n");
+    const text = capText([...formattedEntries, ...summary].join("\n"), limits.maxResultChars, "list a subdirectory, or use search_files with a pattern");
     const contentBlock = { type: "text" as const, text };
     return {
-      content: [contentBlock],
-      structuredContent: { content: text }
+      content: [contentBlock]
     };
   }
 );
@@ -518,7 +540,6 @@ server.registerTool(
       path: z.string(),
       excludePatterns: z.array(z.string()).optional().default([])
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof DirectoryTreeArgsSchema>) => {
@@ -566,11 +587,10 @@ server.registerTool(
     }
 
     const treeData = await buildTree(rootPath, args.excludePatterns);
-    const text = JSON.stringify(treeData, null, 2);
+    const text = capText(JSON.stringify(treeData, null, 2), limits.maxResultChars, "pass a deeper path, or add excludePatterns");
     const contentBlock = { type: "text" as const, text };
     return {
-      content: [contentBlock],
-      structuredContent: { content: text }
+      content: [contentBlock]
     };
   }
 );
@@ -588,7 +608,6 @@ server.registerTool(
       source: z.string(),
       destination: z.string()
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false }
   },
   async (args: z.infer<typeof MoveFileArgsSchema>) => {
@@ -598,8 +617,7 @@ server.registerTool(
     const text = `Successfully moved ${args.source} to ${args.destination}`;
     const contentBlock = { type: "text" as const, text };
     return {
-      content: [contentBlock],
-      structuredContent: { content: text }
+      content: [contentBlock]
     };
   }
 );
@@ -619,16 +637,16 @@ server.registerTool(
       pattern: z.string(),
       excludePatterns: z.array(z.string()).optional().default([])
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof SearchFilesArgsSchema>) => {
     const validPath = await validatePath(args.path);
     const results = await searchFilesWithValidation(validPath, args.pattern, allowedDirectories, { excludePatterns: args.excludePatterns });
-    const text = results.length > 0 ? results.join("\n") : "No matches found";
+    const text = results.length > 0
+      ? capText(results.join("\n"), limits.maxResultChars, "use a narrower pattern or a deeper path, or add excludePatterns")
+      : "No matches found";
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -645,7 +663,6 @@ server.registerTool(
     inputSchema: {
       path: z.string()
     },
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async (args: z.infer<typeof GetFileInfoArgsSchema>) => {
@@ -655,8 +672,7 @@ server.registerTool(
       .map(([key, value]) => `${key}: ${value}`)
       .join("\n");
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -671,14 +687,12 @@ server.registerTool(
       "Use this to understand which directories and their nested paths are available " +
       "before trying to access files.",
     inputSchema: {},
-    outputSchema: { content: z.string() },
     annotations: { readOnlyHint: true }
   },
   async () => {
     const text = `Allowed directories:\n${allowedDirectories.join('\n')}`;
     return {
-      content: [{ type: "text" as const, text }],
-      structuredContent: { content: text }
+      content: [{ type: "text" as const, text }]
     };
   }
 );
@@ -736,7 +750,7 @@ server.server.oninitialized = async () => {
 async function runServer() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("Secure MCP Filesystem Server running on stdio");
+  console.error("Bounded Filesystem MCP Server running on stdio");
   if (allowedDirectories.length === 0) {
     console.error("Started without allowed directories - waiting for client to provide roots via MCP protocol");
   }
