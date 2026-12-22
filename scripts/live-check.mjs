@@ -416,7 +416,7 @@ async function main() {
       for (const t of tools) ctx.ok(t.outputSchema === undefined, `${t.name}: has outputSchema`);
       const info = main.getServerVersion();
       ctx.ok(info?.name === "bounded-filesystem", `server name ${info?.name}`);
-      ctx.ok(info?.version === "0.1.0", `server version ${info?.version}`);
+      ctx.ok(info?.version === "0.1.1", `server version ${info?.version}`);
     }],
   ];
 

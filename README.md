@@ -6,7 +6,7 @@ A fork of the [Filesystem MCP server](https://github.com/modelcontextprotocol/se
 
 Vendored from [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers), tag [`2026.1.14`](https://github.com/modelcontextprotocol/servers/tree/2026.1.14/src/filesystem) (commit `3e805376da81c063c2798410906b5fd134334a43`), directory `src/filesystem`. This repository's history starts from that snapshot. Upstream is MIT licensed, copyright Anthropic, PBC; see [LICENSE](LICENSE).
 
-`lib.ts`, `path-validation.ts`, `path-utils.ts`, `roots-utils.ts` and their tests are unchanged from upstream (only `__tests__/structured-content.test.ts` is adapted, see below), so they can be synced by copying the files. The changes live in `index.ts` (tool registration) and the new `bounded.ts`.
+`lib.ts`, `path-utils.ts`, `roots-utils.ts` and their tests are unchanged from upstream (only `__tests__/structured-content.test.ts` is adapted, see below), so they can be synced by copying the files. `path-validation.ts` has a Windows fix (see below) to keep when syncing. The other changes live in `index.ts` (tool registration) and the new `bounded.ts`.
 
 ## Differences from upstream
 
@@ -22,6 +22,7 @@ Vendored from [modelcontextprotocol/servers](https://github.com/modelcontextprot
 - **Capped listings.** `read_multiple_files`, `directory_tree`, `search_files`, `list_directory`, `list_directory_with_sizes` and `edit_file`'s diff all use the cap. `read_multiple_files` caps the combined text, and its notice says how many of the requested files were included in full. It reads the files one after another rather than in parallel.
 - **Media size limit.** `read_media_file` refuses files over 5 MB (5,242,880 bytes) with an error naming the file size and the limit. It checks the size before reading any bytes.
 - **Plain text results.** Tools have no `outputSchema` and return no `structuredContent`, only content blocks. Hosts that prefer `structuredContent` would otherwise see the text JSON-escaped and the payload doubled, so a capped result would not be the size the cap promises.
+- On Windows, allowing a network share root (`\\server\share\`) also allows everything inside it, and allowed directories match regardless of ASCII letter case.
 - The server reports itself as `bounded-filesystem` in `initialize`. Tool names and existing parameters are unchanged.
 
 "Characters" here means UTF-16 code units, the same as a JavaScript string's `length`.
@@ -36,7 +37,7 @@ Vendored from [modelcontextprotocol/servers](https://github.com/modelcontextprot
 A flag wins over its environment variable. Both flags also accept the `--flag=<n>` form. Everything else on the command line is an allowed directory:
 
 ```bash
-bunx bounded-filesystem-mcp@0.1.0 --max-result-chars 40000 /path/to/dir1 /path/to/dir2
+bunx bounded-filesystem-mcp@0.1.1 --max-result-chars 40000 /path/to/dir1 /path/to/dir2
 ```
 
 ## Features
@@ -257,7 +258,7 @@ MCP clients start the server over stdio:
     "filesystem": {
       "command": "bunx",
       "args": [
-        "bounded-filesystem-mcp@0.1.0",
+        "bounded-filesystem-mcp@0.1.1",
         "/Users/username/Desktop",
         "/path/to/other/allowed/dir"
       ]
@@ -266,7 +267,7 @@ MCP clients start the server over stdio:
 }
 ```
 
-`npx -y bounded-filesystem-mcp@0.1.0 <dirs...>` works the same way.
+`npx -y bounded-filesystem-mcp@0.1.1 <dirs...>` works the same way.
 
 ## Build
 

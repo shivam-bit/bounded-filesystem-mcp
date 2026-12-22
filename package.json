@@ -1,6 +1,6 @@
 {
   "name": "bounded-filesystem-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP filesystem server with bounded tool results and paged reads, forked from @modelcontextprotocol/server-filesystem",
   "license": "MIT",
   "author": "Shivam Singh",
