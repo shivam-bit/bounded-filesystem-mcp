@@ -1,5 +1,11 @@
 import path from 'path';
 
+// Windows ignores case in paths. Only ASCII is folded: toLowerCase() also maps some distinct
+// characters together (U+212A KELVIN SIGN to "k"), which would let a different directory match.
+function toComparable(p: string): string {
+  return path.sep === '\\' ? p.replace(/[A-Z]/g, c => c.toLowerCase()) : p;
+}
+
 /**
  * Checks if an absolute path is within any of the allowed directories.
  * 
@@ -27,7 +33,7 @@ export function isPathWithinAllowedDirectories(absolutePath: string, allowedDire
   // Normalize the input path
   let normalizedPath: string;
   try {
-    normalizedPath = path.resolve(path.normalize(absolutePath));
+    normalizedPath = toComparable(path.resolve(path.normalize(absolutePath)));
   } catch {
     return false;
   }
@@ -51,7 +57,7 @@ export function isPathWithinAllowedDirectories(absolutePath: string, allowedDire
     // Normalize the allowed directory
     let normalizedDir: string;
     try {
-      normalizedDir = path.resolve(path.normalize(dir));
+      normalizedDir = toComparable(path.resolve(path.normalize(dir)));
     } catch {
       return false;
     }
@@ -81,6 +87,8 @@ export function isPathWithinAllowedDirectories(absolutePath: string, allowedDire
       return pathDrive === dirDrive && normalizedPath.startsWith(normalizedDir.replace(/\\?$/, '\\'));
     }
     
-    return normalizedPath.startsWith(normalizedDir + path.sep);
+    // path.resolve keeps the trailing separator on a UNC share root (\\server\share\)
+    const dirPrefix = normalizedDir.endsWith(path.sep) ? normalizedDir : normalizedDir + path.sep;
+    return normalizedPath.startsWith(dirPrefix);
   });
 }
